@@ -460,7 +460,6 @@ document.addEventListener('click', async e => {
 /* carrinho */
 const ct = $('#cart');
 if (ct) {
-    let frete = null;
     const sessao = getSessao();
 
     const draw = () => {
@@ -489,8 +488,7 @@ if (ct) {
         $('#secaoEntrega').hidden = retirada;
         $('#retiradaInfo').hidden = !retirada;
         $('#sub').textContent = fmt(sub);
-        $('#fr').textContent = retirada ? 'Sem frete (retirada)' : frete == null ? 'A definir' : fmt(frete);
-        $('#tot').textContent = fmt(sub + (retirada ? 0 : frete || 0));
+        $('#tot').textContent = fmt(sub);
     };
 
     $('#pagamento')?.addEventListener('change', draw);
@@ -516,17 +514,6 @@ if (ct) {
         setCart(cart);
         draw();
     });
-
-    $('#calc').onclick = () => {
-        if ($('#pagamento').value === 'retirada') return;
-        const v = $('#cep').value.replace(/\D/g, '');
-        if (v.length !== 8) {
-            $('#cep').focus();
-            return mostrarAviso('Digite um CEP com 8 números.', 'warning');
-        }
-        frete = 49.9;
-        draw();
-    };
 
     ligarCep($('#cep'), dados => {
         $('#endEndereco').value = dados.logradouro || '';
@@ -693,12 +680,29 @@ const depList = $('#depList');
 if (depList) {
     (async () => {
         try {
-            const lojas = await getJson(`${API_URL}/lojas`);
+            const sessao = getSessao();
+
+            const urlLojas = sessao?.clienteId
+                ? `${API_URL}/lojas/proximas/${sessao.clienteId}`
+                : `${API_URL}/lojas`;
+
+            const lojas = await getJson(urlLojas);
             if (!lojas.length) {
                 depList.innerHTML = '<p>Nenhum depósito cadastrado ainda.</p>';
                 return;
             }
-            depList.innerHTML = lojas.map(l => {
+            depList.innerHTML = lojas.map((l, indice) => {
+                const distanciaKm = typeof l.distanciaKm === 'number'
+                    && Number.isFinite(l.distanciaKm)
+                    ? l.distanciaKm
+                    : null;
+
+                const distanciaTexto = distanciaKm !== null
+                    ? `${distanciaKm.toLocaleString('pt-BR', {
+                        minimumFractionDigits: 1,
+                        maximumFractionDigits: 1
+                    })} km`
+                    : null;
                 const end = l.enderecos?.[0];
                 const endereco = end
                     ? `${[end.noEndereco, end.nrNumero].filter(Boolean).join(', ')} - ${end.noCidade} - ${end.sgUf}${end.nrCep ? ' · CEP ' + end.nrCep : ''}`
@@ -716,10 +720,17 @@ if (depList) {
                     <p class="dep-line"><img src="img/icons/address.png" alt="Localização"> ${endereco}</p>
                     <p class="dep-line"><img src="img/icons/phone.png" alt="Telefone"> ${tel}</p>
                     <p class="dep-line"><span aria-hidden="true">🕒</span> ${escapeHtml(resumoFuncionamento(l))} · ${l.icAbreFeriados ? 'Abre' : 'Não abre'} em feriados</p>
-                    <div class="dep-foot">
-                        <span class="tag t-ok">${qtd} produto(s)</span>
-                        <a class="btn-or" href="produtos.html?loja=${l.idLoja}">Ver produtos</a>
-                    </div>
+                    ${distanciaTexto !== null
+                        ? `<p class="dep-line">
+        <span aria-hidden="true">📍</span>
+        ${distanciaTexto}${indice === 0 ? ' · Loja mais próxima' : ''}
+    </p>`
+                        : ''}
+
+<div class="dep-foot">
+    <span class="tag t-ok">${qtd} produto(s)</span>
+    <a class="btn-or" href="produtos.html?loja=${l.idLoja}">Ver produtos</a>
+</div>
                 </article>`;
             }).join('');
         } catch (err) {

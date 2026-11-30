@@ -130,18 +130,22 @@ model TelefoneLoja {
   @@map("TB_TELEFONE_LOJA")
 }
 
+
 model EnderecosLoja {
-  idEnderecoLoja Int    @id @default(autoincrement())
+  idEnderecoLoja Int     @id @default(autoincrement())
   idLoja         Int
-  sgUf           String @db.Char(2)
-  noEndereco     String @db.VarChar(150)
+  sgUf           String  @db.Char(2)
+  noEndereco     String  @db.VarChar(150)
   nrNumero       String? @db.VarChar(20)
   nrCep          String? @db.VarChar(9)
-  noCidade       String @db.VarChar(100)
-  loja           Loja   @relation(fields: [idLoja], references: [idLoja])
+  noCidade       String  @db.VarChar(100)
+  latitude       Float?
+  longitude      Float?
+  loja           Loja    @relation(fields: [idLoja], references: [idLoja])
 
   @@map("TB_ENDERECO_LOJA")
 }
+
 
 model TelefoneCliente {
   idTelefoneCliente Int     @id @default(autoincrement())
@@ -160,6 +164,8 @@ model EnderecoCliente {
   nrNumero          String? @db.VarChar(20)
   nrCep             String? @db.VarChar(9)
   noCidade          String  @db.VarChar(100)
+  latitude          Float?
+  longitude         Float?
   cliente           Cliente @relation(fields: [idCliente], references: [idCliente])
 
   @@map("TB_ENDERECO_CLIENTE")
