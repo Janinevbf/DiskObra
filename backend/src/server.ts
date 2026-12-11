@@ -99,10 +99,14 @@ function calcularDistanciaKm(
   return raioTerra * c;
 }
 
+const normalizarCep = (cep: unknown) => String(cep ?? "").replace(/\D/g, "");
+
 // Rota de Teste: Listar Lojas
 app.get("/lojas", async (req, res) => {
   try {
+    res.set("Cache-Control", "no-store");
     const lojas = await prisma.loja.findMany({
+      where: { icAtiva: true },
       include: { produtos: true, enderecos: true, telefones: true }
     });
     res.json(lojas);
@@ -115,6 +119,7 @@ app.get("/lojas", async (req, res) => {
 // Listar lojas ordenadas pela proximidade do cliente
 app.get("/lojas/proximas/:clienteId", async (req, res) => {
   try {
+    res.set("Cache-Control", "no-store");
     const clienteId = Number(req.params.clienteId);
 
     if (!Number.isInteger(clienteId) || clienteId <= 0) {
@@ -135,19 +140,18 @@ app.get("/lojas/proximas/:clienteId", async (req, res) => {
         endereco.latitude !== null &&
         endereco.longitude !== null
     );
+    const cepCliente = cliente.enderecos
+      .map(endereco => normalizarCep(endereco.nrCep))
+      .find(cep => cep.length === 8) ?? null;
 
     const lojas = await prisma.loja.findMany({
+      where: { icAtiva: true },
       include: {
         produtos: true,
         enderecos: true,
         telefones: true,
       },
     });
-
-    // Sem coordenadas do cliente, mantém a ordem original
-    if (!enderecoCliente) {
-      return res.json(lojas);
-    }
 
     const lojasOrdenadas = lojas
       .map((loja) => {
@@ -157,7 +161,7 @@ app.get("/lojas/proximas/:clienteId", async (req, res) => {
             endereco.longitude !== null
         );
 
-        const distanciaKm = enderecoLoja
+        const distanciaKm = enderecoCliente && enderecoLoja
           ? calcularDistanciaKm(
             enderecoCliente.latitude!,
             enderecoCliente.longitude!,
@@ -165,13 +169,25 @@ app.get("/lojas/proximas/:clienteId", async (req, res) => {
             enderecoLoja.longitude!
           )
           : null;
+        const cepLoja = loja.enderecos
+          .map(endereco => normalizarCep(endereco.nrCep))
+          .find(cep => cep.length === 8);
+        const diferencaCep = cepCliente && cepLoja
+          ? Math.abs(Number(cepCliente) - Number(cepLoja))
+          : null;
 
-        return { ...loja, distanciaKm };
+        return { ...loja, distanciaKm, diferencaCep };
       })
       .sort((a, b) => {
-        if (a.distanciaKm === null) return 1;
-        if (b.distanciaKm === null) return -1;
-        return a.distanciaKm - b.distanciaKm;
+        if (a.distanciaKm !== null && b.distanciaKm !== null) {
+          return a.distanciaKm - b.distanciaKm;
+        }
+        if (a.distanciaKm !== null) return -1;
+        if (b.distanciaKm !== null) return 1;
+        if (a.diferencaCep === null && b.diferencaCep === null) return 0;
+        if (a.diferencaCep === null) return 1;
+        if (b.diferencaCep === null) return -1;
+        return a.diferencaCep - b.diferencaCep;
       });
 
     return res.json(lojasOrdenadas);
@@ -294,40 +310,24 @@ app.put("/lojas/:id", async (req, res) => {
 
 
     const enderecoAtual = loja.enderecos[0];
-
-    const enderecoFoiAlterado =
+    const enderecoFoiEnviado =
       noEndereco !== undefined ||
       noCidade !== undefined ||
       sgUf !== undefined ||
       nrNumero !== undefined ||
       nrCep !== undefined;
 
-    let coordenadasEndereco: {
-      latitude: number;
-      longitude: number;
-    } | null = null;
-
-    if (enderecoFoiAlterado) {
-      const enderecoFinal = noEndereco ?? enderecoAtual?.noEndereco ?? "";
-      const cidadeFinal = noCidade ?? enderecoAtual?.noCidade ?? "";
-      const ufFinal = sgUf ?? enderecoAtual?.sgUf ?? "";
-      const numeroFinal = nrNumero ?? enderecoAtual?.nrNumero ?? null;
-      const cepFinal = nrCep ?? enderecoAtual?.nrCep ?? null;
-
-      if (enderecoFinal.trim() && cidadeFinal.trim() && ufFinal.trim()) {
-        console.log("[GEO] Iniciando geocodificação do endereço.");
-
-        coordenadasEndereco = await geocodificarEndereco(
-          enderecoFinal.trim(),
-          cidadeFinal.trim(),
-          ufFinal.trim().toUpperCase(),
-          cepFinal,
-          numeroFinal
-        );
-
-        console.log("[GEO] Resultado:", coordenadasEndereco);
-      }
-    }
+    const enderecoFinal = noEndereco ?? enderecoAtual?.noEndereco ?? "";
+    const cidadeFinal = noCidade ?? enderecoAtual?.noCidade ?? "";
+    const ufFinal = sgUf ?? enderecoAtual?.sgUf ?? "";
+    const numeroFinal = nrNumero ?? enderecoAtual?.nrNumero ?? null;
+    const cepFinal = nrCep ?? enderecoAtual?.nrCep ?? null;
+    const enderecoFoiAlterado = !enderecoAtual ||
+      enderecoFinal !== enderecoAtual.noEndereco ||
+      cidadeFinal !== enderecoAtual.noCidade ||
+      ufFinal !== enderecoAtual.sgUf ||
+      (numeroFinal || null) !== (enderecoAtual.nrNumero || null) ||
+      (cepFinal || null) !== (enderecoAtual.nrCep || null);
 
 
     await prisma.$transaction(async (tx) => {
@@ -369,13 +369,7 @@ app.put("/lojas/:id", async (req, res) => {
         }
       }
 
-      if (
-        noEndereco !== undefined ||
-        noCidade !== undefined ||
-        sgUf !== undefined ||
-        nrNumero !== undefined ||
-        nrCep !== undefined
-      ) {
+      if (enderecoFoiEnviado) {
         const endereco = loja.enderecos[0];
         if (endereco) {
           await tx.enderecosLoja.update({
@@ -386,8 +380,7 @@ app.put("/lojas/:id", async (req, res) => {
               sgUf: sgUf ?? endereco.sgUf,
               nrNumero: nrNumero ?? endereco.nrNumero,
               nrCep: nrCep ?? endereco.nrCep,
-              latitude: coordenadasEndereco?.latitude ?? null,
-              longitude: coordenadasEndereco?.longitude ?? null,
+              ...(enderecoFoiAlterado ? { latitude: null, longitude: null } : {}),
             },
           });
         } else {
@@ -399,8 +392,6 @@ app.put("/lojas/:id", async (req, res) => {
               sgUf: sgUf ?? "",
               nrNumero: nrNumero ?? null,
               nrCep: nrCep ?? null,
-              latitude: coordenadasEndereco?.latitude ?? null,
-              longitude: coordenadasEndereco?.longitude ?? null,
             },
           });
         }
@@ -416,6 +407,32 @@ app.put("/lojas/:id", async (req, res) => {
         usuario: { select: { idUsuario: true, noEmail: true, tpUsuario: true } },
       },
     });
+
+    if (enderecoFoiAlterado && enderecoFinal.trim() && cidadeFinal.trim() && ufFinal.trim()) {
+      const enderecoSalvo = atualizada?.enderecos[0];
+      if (enderecoSalvo) {
+        void geocodificarEndereco(
+          enderecoFinal.trim(),
+          cidadeFinal.trim(),
+          ufFinal.trim().toUpperCase(),
+          cepFinal,
+          numeroFinal
+        ).then(async coordenadas => {
+          if (!coordenadas) return;
+          await prisma.enderecosLoja.updateMany({
+            where: {
+              idEnderecoLoja: enderecoSalvo.idEnderecoLoja,
+              noEndereco: enderecoFinal,
+              noCidade: cidadeFinal,
+              sgUf: ufFinal,
+              nrNumero: numeroFinal,
+              nrCep: cepFinal,
+            },
+            data: coordenadas,
+          });
+        }).catch(error => console.error("Erro ao atualizar coordenadas da loja:", error));
+      }
+    }
 
     return res.json({ message: "Loja atualizada com sucesso!", loja: atualizada });
   } catch (error) {
@@ -569,7 +586,8 @@ app.patch("/pedidos/:id/status", async (req, res) => {
 app.get("/produtos", async (req, res) => {
   try {
     const produtos = await prisma.produto.findMany({
-      include: { loja: { select: { idLoja: true, noLoja: true, hrAbertura: true, hrFechamento: true, diasFuncionamento: true, icAbreFeriados: true } } },
+      where: { loja: { is: { icAtiva: true } } },
+      include: { loja: { select: { idLoja: true, noLoja: true, hrAbertura: true, hrFechamento: true, diasFuncionamento: true, icAbreFeriados: true, icAtiva: true } } },
       orderBy: { noProduto: "asc" },
     });
     return res.json(produtos);
@@ -589,10 +607,10 @@ app.get("/produtos/:id", async (req, res) => {
 
     const produto = await prisma.produto.findUnique({
       where: { cdProduto: id },
-      include: { loja: { select: { idLoja: true, noLoja: true, hrAbertura: true, hrFechamento: true, diasFuncionamento: true, icAbreFeriados: true } } },
+      include: { loja: { select: { idLoja: true, noLoja: true, hrAbertura: true, hrFechamento: true, diasFuncionamento: true, icAbreFeriados: true, icAtiva: true } } },
     });
 
-    if (!produto) {
+    if (!produto || !produto.loja.icAtiva) {
       return res.status(404).json({ error: "Produto não encontrado." });
     }
 
@@ -629,6 +647,9 @@ app.post("/produtos", async (req, res) => {
     const loja = await prisma.loja.findUnique({ where: { idLoja: lojaId } });
     if (!loja) {
       return res.status(404).json({ error: "Loja não encontrada. Saia e entre novamente na conta da loja." });
+    }
+    if (!loja.icAtiva) {
+      return res.status(409).json({ error: "Esta loja está inativa e não pode cadastrar produtos." });
     }
 
     const novoProduto = await prisma.produto.create({
@@ -1009,7 +1030,7 @@ app.get("/clientes/:id/favoritos", async (req, res) => {
     }
 
     const favoritos = await prisma.favorito.findMany({
-      where: { idCliente: id },
+      where: { idCliente: id, produto: { loja: { is: { icAtiva: true } } } },
       include: {
         produto: {
           include: { loja: { select: { idLoja: true, noLoja: true } } },
@@ -1067,8 +1088,6 @@ app.delete("/clientes/:id/favoritos/:cdProduto", async (req, res) => {
 // Rota de Cadastro (Cliente ou Construtora/Loja)
 app.post("/register", async (req, res) => {
   try {
-    console.log("Dados recebidos no cadastro:", req.body);
-
     const { nome, senha, tipoUsuario, cnpj, nomeLoja } = req.body;
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
 
@@ -1078,6 +1097,9 @@ app.post("/register", async (req, res) => {
     }
     if (email.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: "Informe um e-mail válido com até 150 caracteres." });
+    }
+    if (tipoUsuario !== "CLIENTE" && tipoUsuario !== "DONO_LOJA") {
+      return res.status(400).json({ error: "Selecione um tipo de conta válido." });
     }
 
     // 1. Verifica se o e-mail já existe
@@ -1149,7 +1171,7 @@ app.post("/register", async (req, res) => {
           } : undefined,
         },
         include: {
-          usuario: true,
+          usuario: { select: { idUsuario: true, noEmail: true, tpUsuario: true } },
           enderecos: true,
           telefones: true
         },
@@ -1194,7 +1216,10 @@ app.post("/register", async (req, res) => {
           },
           telefones: nrTelefone ? { create: { nrTelefone } } : undefined,
         },
-        include: { usuario: true, telefones: true },
+        include: {
+          usuario: { select: { idUsuario: true, noEmail: true, tpUsuario: true } },
+          telefones: true,
+        },
       });
       return res.status(201).json({
         message: "Cliente cadastrado com sucesso!",
@@ -1259,19 +1284,15 @@ app.post("/pedidos", async (req, res) => {
     const cidade = retirada ? "" : String(noCidadeEntrega).trim();
     const uf = retirada ? "" : String(sgUfEntrega).trim().toUpperCase().slice(0, 2);
     const enderecoCompleto = numero ? `${endereco}, ${numero}` : endereco;
-    const coordenadasEntrega = !retirada
-      ? await geocodificarEndereco(
-        endereco,
-        cidade,
-        uf,
-        cep || null,
-        numero || null
-      )
-      : null;
 
     const resultado = await prisma.$transaction(async (tx) => {
       const idsProdutos = [...quantidades.keys()].sort((a, b) => a - b);
-      const produtos = await tx.produto.findMany({ where: { cdProduto: { in: idsProdutos } } });
+      const produtos = await tx.produto.findMany({
+        where: {
+          cdProduto: { in: idsProdutos },
+          loja: { is: { icAtiva: true } },
+        },
+      });
       const produtosPorId = new Map(produtos.map(produto => [produto.cdProduto, produto]));
 
       // A validação usa a loja vinculada aos produtos no banco, não os dados enviados pelo cliente.
@@ -1352,13 +1373,21 @@ app.post("/pedidos", async (req, res) => {
         });
       }
 
+      let enderecoClienteId: number | null = null;
+      let enderecoClienteAlterado = false;
       if (!retirada) {
         const enderecoExistente = await tx.enderecoCliente.findFirst({
           where: { idCliente: clienteId },
         });
 
         if (enderecoExistente) {
-          await tx.enderecoCliente.update({
+          enderecoClienteAlterado =
+            enderecoExistente.noEndereco !== endereco ||
+            (enderecoExistente.nrNumero || "") !== numero ||
+            (enderecoExistente.nrCep || "") !== cep ||
+            enderecoExistente.noCidade !== cidade ||
+            enderecoExistente.sgUf !== uf;
+          const enderecoAtualizado = await tx.enderecoCliente.update({
             where: { idEnderecoCliente: enderecoExistente.idEnderecoCliente },
             data: {
               noEndereco: endereco,
@@ -1366,12 +1395,12 @@ app.post("/pedidos", async (req, res) => {
               nrCep: cep || null,
               noCidade: cidade,
               sgUf: uf,
-              latitude: coordenadasEntrega?.latitude ?? null,
-              longitude: coordenadasEntrega?.longitude ?? null,
+              ...(enderecoClienteAlterado ? { latitude: null, longitude: null } : {}),
             },
           });
+          enderecoClienteId = enderecoAtualizado.idEnderecoCliente;
         } else {
-          await tx.enderecoCliente.create({
+          const novoEndereco = await tx.enderecoCliente.create({
             data: {
               idCliente: clienteId,
               noEndereco: endereco,
@@ -1379,17 +1408,37 @@ app.post("/pedidos", async (req, res) => {
               nrCep: cep || null,
               noCidade: cidade,
               sgUf: uf,
-              latitude: coordenadasEntrega?.latitude ?? null,
-              longitude: coordenadasEntrega?.longitude ?? null,
             },
           });
+          enderecoClienteId = novoEndereco.idEnderecoCliente;
+          enderecoClienteAlterado = true;
         }
       }
 
-      return { venda: novaVenda, estoqueEsgotado };
+      return { venda: novaVenda, estoqueEsgotado, enderecoClienteId, enderecoClienteAlterado };
     });
 
-    return res.status(201).json({ message: "Pedido realizado com sucesso!", ...resultado });
+    const { enderecoClienteId, enderecoClienteAlterado, ...resultadoPublico } = resultado;
+    if (!retirada && enderecoClienteId && enderecoClienteAlterado) {
+      void geocodificarEndereco(endereco, cidade, uf, cep || null, numero || null)
+        .then(async coordenadas => {
+          if (!coordenadas) return;
+          await prisma.enderecoCliente.updateMany({
+            where: {
+              idEnderecoCliente: enderecoClienteId,
+              noEndereco: endereco,
+              nrNumero: numero || null,
+              nrCep: cep || null,
+              noCidade: cidade,
+              sgUf: uf,
+            },
+            data: coordenadas,
+          });
+        })
+        .catch(error => console.error("Erro ao atualizar coordenadas do endereço do pedido:", error));
+    }
+
+    return res.status(201).json({ message: "Pedido realizado com sucesso!", ...resultadoPublico });
   } catch (error: any) {
     if (error instanceof PedidoMultiplasLojasError) {
       return res.status(error.statusCode).json({ error: error.message });
@@ -1649,7 +1698,8 @@ app.post("/auth/redefinir-senha", async (req, res) => {
 
 app.post("/login", async (req, res) => {
   try {
-    const { email, senha } = req.body;
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const senha = typeof req.body?.senha === "string" ? req.body.senha : "";
 
     if (!email || !senha) {
       return res.status(400).json({ error: "E-mail e senha são obrigatórios." });

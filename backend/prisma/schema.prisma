@@ -38,6 +38,7 @@ model Loja {
   hrFechamento  String?         @db.VarChar(5)
   diasFuncionamento String[]     @default([])
   icAbreFeriados Boolean        @default(false)
+  icAtiva        Boolean        @default(true)
   usuario       Usuario?        // Dono da loja
   produtos      Produto[]
   telefones     TelefoneLoja[]

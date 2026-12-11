@@ -320,6 +320,45 @@ if (g) {
     const sessao = getSessao();
     const favoritos = new Set();
 
+    const lojasProximas = $('#lojasProximas');
+    if (sessao?.clienteId && lojasProximas) {
+        lojasProximas.hidden = false;
+        getJson(`${API_URL}/lojas/proximas/${sessao.clienteId}`, { cache: 'no-store' })
+            .then(lojas => {
+                const proximas = (Array.isArray(lojas) ? lojas : [])
+                    .filter(loja =>
+                        (typeof loja.distanciaKm === 'number' && Number.isFinite(loja.distanciaKm)) ||
+                        (typeof loja.diferencaCep === 'number' && Number.isFinite(loja.diferencaCep))
+                    )
+                    .slice(0, 3);
+
+                if (!proximas.length) {
+                    $('#lojasProximasMensagem').textContent = 'Cadastre ou atualize seu CEP e endereço na conta para calcular as distâncias.';
+                    $('#lojasProximasLista').innerHTML = '<a class="nearby-address-link" href="conta.html#enderecos">Atualizar meu endereço</a>';
+                    return;
+                }
+
+                const usaDistanciaExata = proximas.some(loja => typeof loja.distanciaKm === 'number');
+                $('#lojasProximasMensagem').textContent = usaDistanciaExata
+                    ? 'Lojas ordenadas pela distância do endereço salvo na sua conta.'
+                    : 'Lojas ordenadas aproximadamente pelo CEP cadastrado.';
+                $('#lojasProximasLista').innerHTML = proximas.map(loja => {
+                    const distancia = typeof loja.distanciaKm === 'number'
+                        ? `${loja.distanciaKm.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`
+                        : `CEP ${escapeHtml(loja.enderecos?.find(endereco => endereco.nrCep)?.nrCep || 'não informado')}`;
+                    return `<a class="nearby-store-card" href="produtos.html?loja=${Number(loja.idLoja)}">
+                        <strong>${escapeHtml(loja.noLoja)}</strong>
+                        <span>${distancia}</span>
+                    </a>`;
+                }).join('');
+            })
+            .catch(error => {
+                console.error('Erro ao carregar lojas próximas:', error);
+                $('#lojasProximasMensagem').textContent = 'Não foi possível calcular as lojas próximas agora.';
+                $('#lojasProximasLista').innerHTML = '<a class="nearby-address-link" href="depositos.html">Ver todos os depósitos</a>';
+            });
+    }
+
     const render = produtos => {
         const lista = produtos.filter(p =>
             (!lojaId || Number(p.idLoja) === lojaId) &&
@@ -642,10 +681,6 @@ if (ct) {
                     : [10, 11].includes(telefone.length) ? `55${telefone}` : null;
                 return { loja, whatsapp };
             });
-            if (destinatarios.some(destinatario => !destinatario.whatsapp)) {
-                const lojaSemTelefone = destinatarios.find(destinatario => !destinatario.whatsapp)?.loja;
-                throw new Error(`A loja ${lojaSemTelefone?.noLoja || ''} precisa cadastrar um telefone/WhatsApp válido antes de receber pedidos.`);
-            }
 
             const resultado = await getJson(`${API_URL}/pedidos`, {
                 method: 'POST',
@@ -669,7 +704,7 @@ if (ct) {
             const idPedido = resultado.venda?.idVenda;
             if (!idPedido) throw new Error('O pedido foi criado, mas não recebemos o número do pedido.');
 
-            const linksWhatsApp = destinatarios.map(({ loja, whatsapp }) => {
+            const linksWhatsApp = destinatarios.filter(({ whatsapp }) => whatsapp).map(({ loja, whatsapp }) => {
                 const itensLoja = cart.filter(item => Number(item.idLoja) === Number(loja.idLoja));
                 const itensEsgotados = (resultado.estoqueEsgotado || []).filter(item => Number(item.idLoja) === Number(loja.idLoja));
                 const subtotalLoja = itensLoja.reduce((soma, item) => soma + Number(item.vlProdutoUnitario) * Number(item.qtProdutoRetirado), 0);
@@ -694,9 +729,12 @@ if (ct) {
             setCart([]);
             draw();
             const avisoEstoque = (resultado.estoqueEsgotado || []).length
-                ? `<p class="stock-alert">Atenção: o estoque de ${escapeHtml(resultado.estoqueEsgotado.map(item => item.noProduto).join(', '))} zerou. Seu pedido foi registrado; avise a loja pelo botão do WhatsApp abaixo.</p>`
+                ? `<p class="stock-alert">Atenção: o estoque de ${escapeHtml(resultado.estoqueEsgotado.map(item => item.noProduto).join(', '))} zerou. Seu pedido foi registrado; ${linksWhatsApp ? 'avise a loja pelo botão do WhatsApp abaixo.' : 'confirme a disponibilidade diretamente com a loja.'}</p>`
                 : '';
-            feedback.innerHTML = `<div class="checkout-success"><b>Pedido #${Number(idPedido)} criado.</b><p>${tpPagamento}. O pagamento só será confirmado depois que a loja conferir o recebimento.</p>${avisoEstoque}<p>Abra o WhatsApp da loja e toque em Enviar:</p><div class="checkout-links">${linksWhatsApp}</div><a href="conta.html#pedidos">Ver meus pedidos</a></div>`;
+            const contatoLoja = linksWhatsApp
+                ? `<p>Abra o WhatsApp da loja e toque em Enviar:</p><div class="checkout-links">${linksWhatsApp}</div>`
+                : '<p>Seu pedido foi registrado, mas a loja ainda não cadastrou um WhatsApp válido. Acompanhe o pedido na sua conta.</p>';
+            feedback.innerHTML = `<div class="checkout-success"><b>Pedido #${Number(idPedido)} criado.</b><p>${tpPagamento}. O pagamento só será confirmado depois que a loja conferir o recebimento.</p>${avisoEstoque}${contatoLoja}<a href="conta.html#pedidos">Ver meus pedidos</a></div>`;
             feedback.classList.add('success');
             $('#buy').textContent = 'Pedido realizado';
             feedback.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -714,7 +752,8 @@ if (ct) {
 /* depósitos cadastrados */
 const depList = $('#depList');
 if (depList) {
-    (async () => {
+    const carregarDepositos = async () => {
+        depList.innerHTML = '<p>Carregando depósitos...</p>';
         try {
             const sessao = getSessao();
 
@@ -722,7 +761,7 @@ if (depList) {
                 ? `${API_URL}/lojas/proximas/${sessao.clienteId}`
                 : `${API_URL}/lojas`;
 
-            const lojas = await getJson(urlLojas);
+            const lojas = await getJson(urlLojas, { cache: 'no-store' });
             if (!lojas.length) {
                 depList.innerHTML = '<p>Nenhum depósito cadastrado ainda.</p>';
                 return;
@@ -740,6 +779,9 @@ if (depList) {
                     })} km`
                     : null;
                 const end = l.enderecos?.[0];
+                const cepTexto = typeof l.diferencaCep === 'number' && end?.nrCep
+                    ? `CEP ${escapeHtml(end.nrCep)} · proximidade aproximada`
+                    : null;
                 const endereco = end
                     ? `${[end.noEndereco, end.nrNumero].filter(Boolean).join(', ')} - ${end.noCidade} - ${end.sgUf}${end.nrCep ? ' · CEP ' + end.nrCep : ''}`
                     : 'Endereço não informado';
@@ -756,10 +798,10 @@ if (depList) {
                     <p class="dep-line"><img src="img/icons/address.png" alt="Localização"> ${endereco}</p>
                     <p class="dep-line"><img src="img/icons/phone.png" alt="Telefone"> ${tel}</p>
                     <p class="dep-line"><span aria-hidden="true">🕒</span> ${escapeHtml(resumoFuncionamento(l))} · ${l.icAbreFeriados ? 'Abre' : 'Não abre'} em feriados</p>
-                    ${distanciaTexto !== null
+                    ${distanciaTexto !== null || cepTexto !== null
                         ? `<p class="dep-line">
         <span aria-hidden="true">📍</span>
-        ${distanciaTexto}${indice === 0 ? ' · Loja mais próxima' : ''}
+        ${distanciaTexto || cepTexto}${indice === 0 ? ' · Loja mais próxima' : ''}
     </p>`
                         : ''}
 
@@ -773,7 +815,13 @@ if (depList) {
             console.error('Erro ao carregar depósitos:', err);
             depList.innerHTML = '<p>Não foi possível carregar os depósitos.</p>';
         }
-    })();
+    };
+
+    $('#atualizarDepositos')?.addEventListener('click', carregarDepositos);
+    window.addEventListener('pageshow', event => {
+        if (event.persisted) carregarDepositos();
+    });
+    carregarDepositos();
 }
 
 /* formulários de autenticação conectados ao Backend */
@@ -1475,7 +1523,10 @@ if (accNome) {
                     };
                     const statusLojas = (p.statusLojas || []).map(s => {
                         const nomeLoja = escapeHtml(s.loja?.noLoja || 'Loja');
-                        return `<div class="deposito-status"><span class="deposito-nome">${nomeLoja}</span></div>`;
+                        const codigoStatus = STATUS_PEDIDO_ENCERRADO.has(s.tpStatusPedido)
+                            ? s.tpStatusPedido
+                            : 'PENDENTE';
+                        return `<div class="deposito-status"><span class="deposito-nome">${nomeLoja}</span><img src="${iconesStatus[codigoStatus]}" class="status-icon" alt="${nomeStatus[codigoStatus]}"><span>${nomeStatus[codigoStatus]}</span></div>`;
                     }).join('');
                     const andamento = (p.statusLojas || []).map(s =>
                         `${escapeHtml(s.loja?.noLoja || 'Loja')}: ${nomeStatus[s.tpStatusPedido] || 'Pendente'}${s.dsMotivoNegado ? ` — ${escapeHtml(s.dsMotivoNegado)}` : ''}`

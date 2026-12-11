@@ -14,6 +14,15 @@
 <body data-area="cliente">
     <div id="hd"></div>
     <main>
+        <section class="nearby-stores" id="lojasProximas" hidden aria-labelledby="lojasProximasTitulo">
+            <div class="nearby-stores-heading">
+                <div>
+                    <h1 id="lojasProximasTitulo">Lojas mais próximas do seu endereço</h1>
+                    <p id="lojasProximasMensagem">Calculando a distância com base no CEP cadastrado...</p>
+                </div>
+            </div>
+            <div class="nearby-stores-list" id="lojasProximasLista"></div>
+        </section>
         <p class="filter-info" id="filterInfo"></p>
         <div class="grid" id="grid"></div>
     </main>
